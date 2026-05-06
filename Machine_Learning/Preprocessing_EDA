@@ -1,0 +1,138 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import os
+
+# ==========================================
+# 0. TẠO THƯ MỤC LƯU ẢNH
+# ==========================================
+output_folder = "EDA_Plots"
+if not os.path.exists(output_folder):
+    os.makedirs(output_folder)
+    print(f"Đã tạo thư mục: {output_folder}")
+
+# ==========================================
+# 1. TIỀN XỬ LÝ DỮ LIỆU (PREPROCESSING)
+# ==========================================
+print("--- BẮT ĐẦU TIỀN XỬ LÝ DỮ LIỆU ---")
+
+# Đọc file dữ liệu
+file_path = r'C:\Users\ADMIN\OneDrive\Desktop\BTL_IOT\data1.xlsx'
+df = pd.read_excel(file_path)
+
+# Làm mượt tín hiệu (Smoothing)
+window_size = 5
+df['EtOH_smooth'] = df['EtOH'].rolling(window=window_size).mean()
+df['TVOC_smooth'] = df['TVOC'].rolling(window=window_size).mean()
+
+# Tạo đặc trưng trễ (Lag features)
+df['IAQ_lag1'] = df['IAQ'].shift(1)
+
+# Tạo nhãn dự báo IAQ 1 phút tương lai
+df['IAQ_target'] = df['IAQ'].shift(-20)
+
+# Hàm ánh xạ IAQ về các mức UBA (1-5)
+def get_uba_level(iaq):
+    if pd.isna(iaq): return np.nan
+    elif iaq <= 1.9: return 1
+    elif iaq <= 2.9: return 2
+    elif iaq <= 3.9: return 3
+    elif iaq <= 4.9: return 4
+    else: return 5
+
+df['IAQ_target'] = df['IAQ_target'].apply(get_uba_level)
+
+# Hàm phân loại mật độ người qua eCO2
+def get_density_label(eco2):
+    if pd.isna(eco2): return np.nan
+    if eco2 <= 600: return 0
+    elif eco2 <= 1000: return 1
+    else: return 2
+
+df['Density_target'] = df['eCO2'].apply(get_density_label)
+
+# Loại bỏ các hàng chứa giá trị NaN
+df_clean = df.dropna().copy()
+df_clean['IAQ_target'] = df_clean['IAQ_target'].astype(int)
+df_clean['Density_target'] = df_clean['Density_target'].astype(int)
+
+print(f"Tổng số mẫu sau khi làm sạch: {len(df_clean)}")
+
+# ==========================================
+# 2. VẼ BIỂU ĐỒ PHÂN TÍCH ĐẶC TRƯNG (EDA)
+# ==========================================
+print("--- ĐANG XUẤT CÁC BIỂU ĐỒ VÀ LƯU VÀO FOLDER ---")
+
+sns.set_theme(style="whitegrid")
+
+# ---------------------------------------------------------
+# Plot 1: Hiệu ứng làm mượt dữ liệu (Smoothing)
+# ---------------------------------------------------------
+plt.figure(figsize=(12, 5))
+plt.plot(df_clean['Row'].iloc[:200], df_clean['EtOH'].iloc[:200], alpha=0.4, label='Tín hiệu gốc (EtOH)', color='gray')
+plt.plot(df_clean['Row'].iloc[:200], df_clean['EtOH_smooth'].iloc[:200], label='Tín hiệu làm mượt (EtOH_smooth)', color='blue', linewidth=2)
+plt.title('Plot 1: So sánh tín hiệu gốc và tín hiệu đã làm mượt (Moving Average)')
+plt.xlabel('Chỉ số mẫu (Row)')
+plt.ylabel('Giá trị EtOH')
+plt.legend()
+plt.tight_layout()
+plt.savefig(os.path.join(output_folder, 'plot1_smoothing_effect.png')) # Lưu ảnh
+plt.close() # Đóng biểu đồ sau khi lưu để code chạy một mạch
+
+# ---------------------------------------------------------
+# Plot 2: Ma trận tương quan (Correlation Heatmap)
+# ---------------------------------------------------------
+features_to_plot = ['T (°C)', 'H (%)', 'EtOH_smooth', 'TVOC_smooth', 'IAQ_lag1', 'IAQ_target']
+plt.figure(figsize=(8, 6))
+corr_matrix = df_clean[features_to_plot].corr()
+sns.heatmap(corr_matrix, annot=True, cmap='coolwarm', fmt=".2f", vmin=-1, vmax=1)
+plt.title('Plot 2: Ma trận tương quan giữa các đặc trưng và IAQ_target')
+plt.tight_layout()
+plt.savefig(os.path.join(output_folder, 'plot2_correlation_matrix.png'))
+plt.close()
+
+# ---------------------------------------------------------
+# Plot 3: Biểu đồ phân phối của các nhãn mục tiêu
+# ---------------------------------------------------------
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+sns.countplot(data=df_clean, x='IAQ_target', ax=axes[0], palette='viridis')
+axes[0].set_title('Plot 3A: Phân phối nhãn IAQ Tương lai (1-5)')
+axes[0].set_xlabel('Mức độ IAQ (Theo UBA)')
+axes[0].set_ylabel('Số lượng mẫu')
+
+sns.countplot(data=df_clean, x='Density_target', ax=axes[1], palette='magma')
+axes[1].set_title('Plot 3B: Phân phối Mật độ người (eCO2)')
+axes[1].set_xticks([0, 1, 2])
+axes[1].set_xticklabels(['Vắng (<=600)', 'TB (600-1000)', 'Đông (>1000)'])
+axes[1].set_ylabel('Số lượng mẫu')
+
+plt.tight_layout()
+plt.savefig(os.path.join(output_folder, 'plot3_data_distribution.png'))
+plt.close()
+
+# ---------------------------------------------------------
+# Plot 4: Trực quan hóa xu hướng theo thời gian
+# ---------------------------------------------------------
+fig, ax1 = plt.subplots(figsize=(14, 5))
+
+ax2 = ax1.twinx()
+ax1.plot(df_clean['Row'], df_clean['IAQ_target'], 'g-', alpha=0.8, label='IAQ Target (Mức 1-5)')
+ax2.plot(df_clean['Row'], df_clean['T (°C)'], 'r-', alpha=0.5, label='Nhiệt độ (°C)')
+ax2.plot(df_clean['Row'], df_clean['H (%)'], 'b-', alpha=0.5, label='Độ ẩm (%)')
+
+ax1.set_xlabel('Chỉ số mẫu (Row)')
+ax1.set_ylabel('Mức độ IAQ (1-5)', color='g')
+ax2.set_ylabel('Nhiệt độ (°C) / Độ ẩm (%)', color='k')
+   
+lines_1, labels_1 = ax1.get_legend_handles_labels()
+lines_2, labels_2 = ax2.get_legend_handles_labels()
+ax1.legend(lines_1 + lines_2, labels_1 + labels_2, loc='upper left')
+
+plt.title('Plot 4: Xu hướng IAQ Tương lai đặt cạnh Biến động Nhiệt độ và Độ ẩm')
+plt.tight_layout()
+plt.savefig(os.path.join(output_folder, 'plot4_time_series_trends.png'))
+plt.close()
+
+print(f"--- HOÀN TẤT! Toàn bộ biểu đồ đã được lưu vào thư mục: {output_folder} ---")
